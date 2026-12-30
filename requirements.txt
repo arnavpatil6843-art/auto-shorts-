@@ -2,6 +2,6 @@ google-genai
 edge-tts
 requests
 feedparser
-google-api-python-client
 google-auth
-
+google-api-python-client
+numpy
