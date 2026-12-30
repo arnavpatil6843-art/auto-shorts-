@@ -190,7 +190,7 @@ clip_files = []
 
 def generate_scene_image(scene_prompt, out_path, seed):
     full_prompt = scene_prompt + style_lock
-    # Try Gemini Nano Banana / Flash Image first (works if key has paid tier)
+    # Try Gemini Image first (works if key has paid tier)
     try:
         img_resp = client.models.generate_content(
             model="gemini-3.1-flash-lite-image",
@@ -256,4 +256,54 @@ with open("clips.txt", "w") as f:
 
 subprocess.run([
     "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "clips.txt",
-    "-c", "copy", "bg_full.mp4
+    "-c", "copy", "bg_full.mp4"
+], check=True)
+
+# 7. Generate custom cinematic soundtrack & mix under voiceover
+print("Synthesizing cinematic soundtrack + scene whooshes...")
+generate_soundtrack(audio_duration, cut_times, out_path="soundtrack.wav")
+
+subprocess.run([
+    "ffmpeg", "-y",
+    "-i", "voice.mp3",
+    "-i", "soundtrack.wav",
+    "-filter_complex", "[1:a]volume=0.22[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+    "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "audio_final.m4a"
+], check=True)
+
+# 8. Burn kinetic captions onto final video
+subprocess.run([
+    "ffmpeg", "-y",
+    "-i", "bg_full.mp4",
+    "-i", "audio_final.m4a",
+    "-vf", "ass=subs.ass:fontsdir=.",
+    "-map", "0:v:0", "-map", "1:a:0",
+    "-c:v", "libx264", "-preset", "fast", "-c:a", "copy",
+    "-shortest", "final.mp4"
+], check=True)
+
+# 9. Upload to YouTube Shorts
+creds = Credentials(
+    token=None,
+    refresh_token=os.environ["YT_REFRESH_TOKEN"],
+    token_uri="https://oauth2.googleapis.com/token",
+    client_id=os.environ["YT_CLIENT_ID"],
+    client_secret=os.environ["YT_CLIENT_SECRET"]
+)
+youtube = build("youtube", "v3", credentials=creds)
+
+req = youtube.videos().insert(
+    part="snippet,status",
+    body={
+        "snippet": {
+            "title": data["title"][:100],
+            "description": data["description"] + "\n\n#Shorts",
+            "categoryId": "28"
+        },
+        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+    },
+    media_body=MediaFileUpload("final.mp4", chunksize=-1, resumable=True)
+)
+res = req.execute()
+video_id = res["id"]
+print("Uploaded! Video ID:", video_id)
