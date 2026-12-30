@@ -7,25 +7,13 @@ jobs:
     steps:
       - checkout
       - run:
-          name: Install FFmpeg and Python packages
+          name: Install FFmpeg, Fonts and Python packages
           command: |
-            sudo apt-get update && sudo apt-get install -y ffmpeg
+            sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
             pip install -r requirements.txt
       - run:
           name: Generate and Upload YouTube Short
           command: python main.py
-
-  analyze-and-improve:
-    docker:
-      - image: cimg/python:3.11
-    steps:
-      - checkout
-      - run:
-          name: Install Python packages
-          command: pip install -r requirements.txt
-      - run:
-          name: Analyze Views and Trends
-          command: python analyze.py
 
 workflows:
   daily-shorts-workflow:
