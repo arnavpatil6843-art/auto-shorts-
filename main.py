@@ -1,4 +1,4 @@
-import os, json, asyncio, subprocess, requests, feedparser
+import os, json, asyncio, subprocess, requests, feedparser, random
 from datetime import datetime, timezone
 from google import genai
 import edge_tts
@@ -14,23 +14,31 @@ with open("strategy.json", "r") as f:
 with open("history.json", "r") as f:
     history = json.load(f)
 
-past_titles = [h["title"] for h in history[-20:]]
+past_titles = [h["title"] for h in history[-25:]]
 
-# 2. Fetch live trending topics from Google Trends RSS (Free, no key needed)
+# 2. Fetch live US trends for high-RPM international reach
 feed = feedparser.parse("https://trends.google.com/trending/rss?geo=US")
 trends = [entry.title for entry in feed.entries[:10]]
 
-# 3. Generate script with Gemini (with automatic fallback if a model is busy)
+# Rotate sub-angles so every 3-hour post feels fresh
+angles = [
+    "Secret Billion-Dollar Tech or AI Breakthrough",
+    "Crazy Business, Money, or Startup Story",
+    "Mind-Blowing Space, Physics, or Future Engineering Fact",
+    "Hidden Tech Inside Everyday Life or Sports"
+]
+chosen_angle = random.choice(angles)
+print("Chosen Angle:", chosen_angle)
+
+# 3. Generate script with Gemini (with automatic model fallback)
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 prompt = f"""
 Follow these rules strictly:
 {skill}
 
-Current winning strategy:
-{json.dumps(strategy)}
-
-Live trending topics right now:
-{json.dumps(trends)}
+Focus angle for this video: {chosen_angle}
+Current winning strategy: {json.dumps(strategy)}
+Live trending topics right now (use if it fits Tech/AI/Space/Money, otherwise pick a viral evergreen topic in the focus angle): {json.dumps(trends)}
 
 Do NOT repeat these recent titles:
 {json.dumps(past_titles)}
@@ -50,34 +58,100 @@ for model_name in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lit
         print(f"{model_name} busy ({e}), trying next model...")
 
 if resp is None:
-    raise RuntimeError("All Gemini models are currently busy. Will retry on next schedule.")
+    raise RuntimeError("All Gemini models are currently busy.")
 
 data = json.loads(resp.text)
 print("Generated:", data["title"])
 
-# 4. Generate free voiceover with edge-tts
-async def make_voice():
-    comm = edge_tts.Communicate(data["script"], voice="en-US-ChristopherNeural", rate="+5%")
-    await comm.save("voice.mp3")
+# 4. Generate fast voiceover + word timestamps for bold captions
+async def make_voice_and_subs(text):
+    comm = edge_tts.Communicate(text, voice="en-US-ChristopherNeural", rate="+12%")
+    words = []
+    with open("voice.mp3", "wb") as f:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                f.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                start = chunk["offset"] / 10_000_000
+                end = (chunk["offset"] + chunk["duration"]) / 10_000_000
+                words.append((start, end, chunk["text"]))
+    return words
 
-asyncio.run(make_voice())
+words = asyncio.run(make_voice_and_subs(data["script"]))
 
-# 5. Download free stock video from Pixabay
-px_url = f"https://pixabay.com/api/videos/?key={os.environ['PIXABAY_API_KEY']}&q={data['search_query']}&per_page=5"
-hits = requests.get(px_url).json().get("hits", [])
-if not hits:
-    hits = requests.get(f"https://pixabay.com/api/videos/?key={os.environ['PIXABAY_API_KEY']}&q=abstract&per_page=5").json()["hits"]
+def fmt_ass_time(sec):
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = int(sec % 60)
+    cs = int((sec - int(sec)) * 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
-video_url = hits[0]["videos"]["medium"]["url"]
-with open("bg.mp4", "wb") as f:
-    f.write(requests.get(video_url).content)
+# Build .ass subtitle file (3 bold yellow words at a time in the center)
+ass_header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
 
-# 6. Render 9:16 vertical Short with FFmpeg
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,90,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,3,5,60,60,100,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+ass_lines = [ass_header]
+chunk_size = 3
+for i in range(0, len(words), chunk_size):
+    group = words[i:i + chunk_size]
+    if not group:
+        continue
+    start_t = fmt_ass_time(group[0][0])
+    end_t = fmt_ass_time(group[-1][1] + 0.08)
+    phrase = " ".join(w[2] for w in group).upper()
+    ass_lines.append(f"Dialogue: 0,{start_t},{end_t},Default,,0,0,0,,{phrase}\n")
+
+with open("subs.ass", "w", encoding="utf-8") as f:
+    f.writelines(ass_lines)
+
+# 5. Download & stitch 6 real-life stock clips (no cartoons, cuts every 4.5s)
+queries = data.get("search_queries", ["technology", "city", "space", "finance", "science", "future"])
+clip_files = []
+for idx, q in enumerate(queries[:6]):
+    px_url = f"https://pixabay.com/api/videos/?key={os.environ['PIXABAY_API_KEY']}&q={q}&video_type=film&per_page=5"
+    hits = requests.get(px_url).json().get("hits", [])
+    if not hits:
+        hits = requests.get(f"https://pixabay.com/api/videos/?key={os.environ['PIXABAY_API_KEY']}&q=technology&video_type=film&per_page=5").json().get("hits", [])
+    if not hits:
+        continue
+    vid_url = random.choice(hits)["videos"]["medium"]["url"]
+    raw_name = f"raw_{idx}.mp4"
+    norm_name = f"clip_{idx}.mp4"
+    with open(raw_name, "wb") as f:
+        f.write(requests.get(vid_url).content)
+    # Trim to 4.5s, crop 9:16, darken slightly so captions pop
+    subprocess.run([
+        "ffmpeg", "-y", "-i", raw_name, "-t", "4.5",
+        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.08:contrast=1.08",
+        "-r", "30", "-an", "-c:v", "libx264", "-preset", "fast", norm_name
+    ], check=True)
+    clip_files.append(norm_name)
+
+with open("clips.txt", "w") as f:
+    for cf in clip_files:
+        f.write(f"file '{cf}'\n")
+
+subprocess.run([
+    "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "clips.txt",
+    "-c", "copy", "bg_full.mp4"
+], check=True)
+
+# 6. Combine background + voiceover + burned-in bold captions
 subprocess.run([
     "ffmpeg", "-y",
-    "-stream_loop", "-1", "-i", "bg.mp4",
+    "-stream_loop", "-1", "-i", "bg_full.mp4",
     "-i", "voice.mp3",
-    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+    "-vf", "ass=subs.ass",
     "-map", "0:v:0", "-map", "1:a:0",
     "-c:v", "libx264", "-preset", "fast", "-c:a", "aac",
     "-shortest", "final.mp4"
@@ -108,13 +182,3 @@ req = youtube.videos().insert(
 res = req.execute()
 video_id = res["id"]
 print("Uploaded! Video ID:", video_id)
-
-# 8. Save to history.json
-history.append({
-    "id": video_id,
-    "title": data["title"],
-    "topic": data.get("topic", data["search_query"]),
-    "uploaded_at": datetime.now(timezone.utc).isoformat()
-})
-with open("history.json", "w") as f:
-    json.dump(history, f, indent=2)
