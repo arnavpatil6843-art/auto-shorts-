@@ -20,7 +20,7 @@ past_titles = [h["title"] for h in history[-20:]]
 feed = feedparser.parse("https://trends.google.com/trending/rss?geo=US")
 trends = [entry.title for entry in feed.entries[:10]]
 
-# 3. Generate script with Gemini (Free Tier)
+# 3. Generate script with Gemini (with automatic fallback if a model is busy)
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 prompt = f"""
 Follow these rules strictly:
@@ -35,11 +35,23 @@ Live trending topics right now:
 Do NOT repeat these recent titles:
 {json.dumps(past_titles)}
 """
-resp = client.models.generate_content(
-    model="gemini-3.8-flash",
-    contents=prompt,
-    config={"response_mime_type": "application/json"}
-)
+
+resp = None
+for model_name in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+    try:
+        print(f"Trying model: {model_name}...")
+        resp = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config={"response_mime_type": "application/json"}
+        )
+        break
+    except Exception as e:
+        print(f"{model_name} busy ({e}), trying next model...")
+
+if resp is None:
+    raise RuntimeError("All Gemini models are currently busy. Will retry on next schedule.")
+
 data = json.loads(resp.text)
 print("Generated:", data["title"])
 
